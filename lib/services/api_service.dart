@@ -17,7 +17,8 @@ class ApiService {
   // ─── Ganti sesuai kondisi ──────────────────────────────────────────────────
   // Untuk emulator Android: 10.0.2.2:8000
   // Untuk HP fisik         : IP PC kamu (hasil ipconfig)
-  static const String _baseUrl = 'http://192.168.18.5:8000/api';
+  static const String _baseUrl =
+      'https://backend-production-abcd.up.railway.app/api';
   static String get baseUrl => _baseUrl;
   // ──────────────────────────────────────────────────────────────────────────
 
@@ -186,10 +187,7 @@ class ApiService {
           .post(
             Uri.parse('$_baseUrl/exams/report-violation'),
             headers: headers,
-            body: jsonEncode({
-              'exam_id': examId,
-              'switch_count': switchCount,
-            }),
+            body: jsonEncode({'exam_id': examId, 'switch_count': switchCount}),
           )
           .timeout(const Duration(seconds: 10));
       debugPrint('[ApiService] ✅ Laporan kecurangan terkirim');
@@ -248,7 +246,9 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 15));
 
-      debugPrint('[ApiService] POST /support/send → HTTP ${response.statusCode}');
+      debugPrint(
+        '[ApiService] POST /support/send → HTTP ${response.statusCode}',
+      );
       debugPrint('[ApiService] Response body: ${response.body}');
 
       // Token expired atau invalid — re-login dan coba lagi

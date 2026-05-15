@@ -30,14 +30,14 @@ class QuizQuestionData {
     final String classCode;
     final String title;
     final String questionText;
-    final File? imageFile;
+    final String? imageUrl;
     final List<QuestionOption> options; 
 
     QuizQuestionData({
         required this.classCode,
         required this.title,
         required this.questionText,
-        this.imageFile,
+        this.imageUrl,
         required this.options,
     });
 }

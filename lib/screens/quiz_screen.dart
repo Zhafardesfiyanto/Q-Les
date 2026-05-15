@@ -273,24 +273,17 @@ class _QuizScreenState extends State<QuizScreen> {
             const SizedBox(height: 24),
 
             // --- 3. Gambar (Jika Ada) ---
-            if (currentQuestion.imageFile != null)
+            if (currentQuestion.imageUrl != null)
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Image:',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                  ),
                   const SizedBox(height: 8),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    // Jika Anda menggunakan FileImage, Anda harus mengimpor dart:io
-                    // Karena dart:io dihapus di FIX 1, ganti Image.file menjadi Image.network
-                    // atau kembalikan import dart:io jika file diakses secara lokal.
-                    // Saya asumsikan Anda perlu mengembalikan dart:io untuk Image.file
-                    child: Image.file(
-                      currentQuestion.imageFile!,
+                    child: Image.network(
+                      currentQuestion.imageUrl!,
                       height: 200,
+                      width: double.infinity,
                       fit: BoxFit.cover,
                     ),
                   ),

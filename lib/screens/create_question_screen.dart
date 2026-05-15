@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:dotted_border/dotted_border.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'dart:io';
 
 import '../utils/app_constants.dart'; 
@@ -51,6 +52,7 @@ class CreateQuestionScreen extends StatefulWidget {
 class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
   final List<QuestionModel> _questions = [];
   final ImagePicker _picker = ImagePicker(); 
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -142,10 +144,22 @@ class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
       return;
     }
     
-    // 1. Kumpulkan data soal ke model QuizQuestionData
-    final List<QuizQuestionData> questionsData = _questions.asMap().entries.map((entry) {
-        final q = entry.value;
+    setState(() => _isSaving = true);
+    
+    try {
+      for (int i = 0; i < _questions.length; i++) {
+        final q = _questions[i];
         
+        String? imageUrl;
+        if (q.imageFile != null) {
+          final storageRef = FirebaseStorage.instance
+              .ref()
+              .child('quiz_images')
+              .child('${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
+          await storageRef.putFile(q.imageFile!);
+          imageUrl = await storageRef.getDownloadURL();
+        }
+
         final List<QuestionOption> options = q.optionControllers.asMap().entries.map((optEntry) {
             return QuestionOption(
                 text: optEntry.value.text,
@@ -153,19 +167,15 @@ class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
             );
         }).toList();
 
-        return QuizQuestionData(
+        final questionData = QuizQuestionData(
             classCode: widget.classCode,
             title: q.titleController.text,
             questionText: q.questionController.text,
-            imageFile: q.imageFile,
+            imageUrl: imageUrl,
             options: options,
         );
-    }).toList();
-    
-    try {
-      // 2. ✅ Simpan ke Firestore — tersedia di semua HP
-      for (final question in questionsData) {
-        await FirestoreService.addQuestion(question);
+        
+        await FirestoreService.addQuestion(questionData);
       }
 
       if (!mounted) return;
@@ -181,6 +191,8 @@ class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal menyimpan soal: $e'), backgroundColor: Colors.red),
       );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -426,17 +438,19 @@ class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
                 width: double.infinity,
                 height: 50,
                 child: ElevatedButton(
-                  onPressed: _saveAllQuestions,
+                  onPressed: _isSaving ? null : _saveAllQuestions,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: kPrimaryColor,
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     elevation: 0,
                   ),
-                  child: Text(
-                    'Save ${_questions.length} Questions',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
+                  child: _isSaving
+                      ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white))
+                      : Text(
+                          'Save ${_questions.length} Questions',
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
                 ),
               ),
             ),

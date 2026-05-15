@@ -122,6 +122,7 @@ class FirestoreService {
         .set({
       'title': question.title,
       'questionText': question.questionText,
+      if (question.imageUrl != null) 'imageUrl': question.imageUrl,
       'options': question.options
           .map((o) => {'text': o.text, 'isCorrect': o.isCorrect})
           .toList(),
@@ -144,6 +145,7 @@ class FirestoreService {
                 classCode: code,
                 title: data['title'] ?? '',
                 questionText: data['questionText'] ?? '',
+                imageUrl: data['imageUrl'],
                 options: (data['options'] as List?)
                         ?.map((o) => QuestionOption(
                               text: o['text'] ?? '',

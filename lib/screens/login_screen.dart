@@ -113,14 +113,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
     // ─── Sambungkan ke Laravel Backend (background) ───────────────
     // Jalan di background — login tidak tertunda walau server lambat
-
-    // 🔑 DEBUG: Print token untuk testing Postman (hapus setelah selesai test)
-    final idToken = await user.getIdToken();
-    debugPrint('==================================================');
-    debugPrint('🔑 FIREBASE ID TOKEN (copy ke Postman):');
-    debugPrint(idToken ?? 'null');
-    debugPrint('==================================================');
-
     ApiService.loginWithFirebase().catchError((e) {
       debugPrint('[Login] Laravel background sync gagal: $e');
     });

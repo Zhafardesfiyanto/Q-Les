@@ -1,8 +1,12 @@
 // lib/screens/create_exam_screen.dart
 
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import '../utils/app_constants.dart';
 import '../data/class_manager.dart';
+import '../services/firestore_service.dart';
 
 class CreateExamScreen extends StatefulWidget {
   final String classCode;
@@ -16,6 +20,7 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
   final _titleController = TextEditingController();
   final _durationController = TextEditingController(text: '60');
   final List<_ExamQuestionForm> _questions = [];
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -50,7 +55,7 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
     });
   }
 
-  void _saveExam() {
+  Future<void> _saveExam() async {
     if (_titleController.text.trim().isEmpty) {
       _showError('Judul ujian tidak boleh kosong');
       return;
@@ -79,22 +84,46 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
       }
     }
 
-    final exam = ExamData(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      classCode: widget.classCode,
-      title: _titleController.text.trim(),
-      durationMinutes: duration,
-      questions: _questions
-          .map((q) => ExamQuestion(
-                questionText: q.questionController.text.trim(),
-                options: q.optionControllers.map((c) => c.text.trim()).toList(),
-                correctIndex: q.correctIndex,
-              ))
-          .toList(),
-    );
+    setState(() => _isSaving = true);
 
-    ClassManager.addExam(exam);
-    Navigator.pop(context, 'success');
+    try {
+      final questionsData = <ExamQuestion>[];
+      for (int i = 0; i < _questions.length; i++) {
+        final q = _questions[i];
+        String? imageUrl;
+        if (q.imageFile != null) {
+          final storageRef = FirebaseStorage.instance
+              .ref()
+              .child('exam_images')
+              .child('${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
+          await storageRef.putFile(q.imageFile!);
+          imageUrl = await storageRef.getDownloadURL();
+        }
+        
+        questionsData.add(ExamQuestion(
+          questionText: q.questionController.text.trim(),
+          imageUrl: imageUrl,
+          options: q.optionControllers.map((c) => c.text.trim()).toList(),
+          correctIndex: q.correctIndex,
+        ));
+      }
+
+      final exam = ExamData(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        classCode: widget.classCode,
+        title: _titleController.text.trim(),
+        durationMinutes: duration,
+        questions: questionsData,
+      );
+
+      // ✅ Simpan ke Firestore
+      await FirestoreService.createExam(exam);
+      if (mounted) Navigator.pop(context, 'success');
+    } catch (e) {
+      if (mounted) _showError('Gagal menyimpan ujian: $e');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   void _showError(String msg) {
@@ -115,9 +144,9 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
         iconTheme: const IconThemeData(color: Colors.black54),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: const EdgeInsets.only(right: 12, top: 8, bottom: 8),
             child: ElevatedButton(
-              onPressed: _saveExam,
+              onPressed: _isSaving ? null : _saveExam,
               style: ElevatedButton.styleFrom(
                 backgroundColor: kPrimaryColor,
                 foregroundColor: Colors.white,
@@ -125,7 +154,12 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
                     borderRadius: BorderRadius.circular(8)),
                 elevation: 0,
               ),
-              child: const Text('Simpan'),
+              child: _isSaving
+                  ? const SizedBox(
+                      height: 20, width: 20,
+                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                    )
+                  : const Text('Simpan'),
             ),
           ),
         ],
@@ -268,10 +302,63 @@ class _CreateExamScreenState extends State<CreateExamScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  controller: q.questionController,
-                  maxLines: 3,
-                  decoration: _inputDecoration('Tulis pertanyaan di sini...'),
+                if (q.imageFile != null)
+                  Stack(
+                    alignment: Alignment.topRight,
+                    children: [
+                      Container(
+                        height: 150,
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          image: DecorationImage(
+                            image: FileImage(q.imageFile!),
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        margin: const EdgeInsets.all(4),
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                        ),
+                        child: IconButton(
+                          icon: const Icon(Icons.cancel, color: Colors.red),
+                          onPressed: () => setState(() => q.imageFile = null),
+                        ),
+                      ),
+                    ],
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: q.questionController,
+                        maxLines: 3,
+                        decoration: _inputDecoration('Tulis pertanyaan di sini...'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: kLightPurple,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: IconButton(
+                        icon: Icon(Icons.image_outlined, color: kPrimaryColor),
+                        onPressed: () async {
+                          final picker = ImagePicker();
+                          final picked = await picker.pickImage(source: ImageSource.gallery);
+                          if (picked != null) {
+                            setState(() => q.imageFile = File(picked.path));
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 const Text('Pilihan Jawaban',
@@ -399,6 +486,7 @@ class _ExamQuestionForm {
     (_) => TextEditingController(),
   );
   int correctIndex = -1;
+  File? imageFile;
 
   void dispose() {
     questionController.dispose();

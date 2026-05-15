@@ -52,8 +52,10 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
                   color: Colors.red, size: 24),
             ),
             const SizedBox(width: 12),
-            const Text('Pelanggaran Terdeteksi!',
-                style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+            const Expanded(
+              child: Text('Pelanggaran Terdeteksi!',
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
         content: Text(
@@ -357,6 +359,19 @@ class _ExamResultScreenState extends State<ExamResultScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (q.imageUrl != null)
+                  Container(
+                    width: double.infinity,
+                    height: 150,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      image: DecorationImage(
+                        image: NetworkImage(q.imageUrl!),
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
                 Text(q.questionText,
                     style: const TextStyle(
                         fontSize: 14,

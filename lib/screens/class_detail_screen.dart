@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../utils/app_constants.dart';
 import 'create_question_screen.dart';
 import '../data/class_manager.dart';
+import '../services/firestore_service.dart';
 import 'quiz_screen.dart';
 import 'exam_management_screen.dart';
 import 'take_exam_screen.dart';
@@ -32,16 +33,12 @@ class ClassDetailScreen extends StatefulWidget {
 class _ClassDetailScreenState extends State<ClassDetailScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  List<QuizQuestionData> _questionsList = [];
-  List<ExamData> _examsList = [];
-  int _commentCount = 0;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(() => setState(() {}));
-    _loadData();
   }
 
   @override
@@ -51,12 +48,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
   }
 
   void _loadData() {
-    setState(() {
-      _questionsList = ClassManager.getQuestionsByClassCode(widget.classCode);
-      _examsList = ClassManager.getExamsByClassCode(widget.classCode);
-      _commentCount =
-          ClassManager.getCommentsByClassCode(widget.classCode).length;
-    });
+    setState(() {});
   }
 
   bool get _isTeacher => widget.userRole == UserRole.teacher;
@@ -83,15 +75,10 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
     }
   }
 
-  void _navigateToQuiz(QuizQuestionData question, int index) {
+  void _navigateToQuiz(QuizQuestionData question, int index, bool hasCompleted, StudentScore? score) {
     if (_isTeacher) return;
 
-    final hasCompleted = ClassManager.hasStudentCompletedQuiz(
-        widget.classCode, question.title, widget.userName);
-
     if (hasCompleted) {
-      final score = ClassManager.getStudentScore(
-          widget.classCode, question.title, widget.userName);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -115,16 +102,15 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
     ).then((_) => _loadData());
   }
 
-  void _navigateToExam(ExamData exam) {
+  void _navigateToExam(ExamData exam, bool alreadyTaken, String studentId) async {
     if (_isTeacher) return;
 
-    final alreadyTaken =
-        ClassManager.hasStudentTakenExam(exam.id, widget.userId.isNotEmpty ? widget.userId : widget.userName);
-
     if (alreadyTaken) {
-      final result = ClassManager.getExamResult(
-          exam.id, widget.userId.isNotEmpty ? widget.userId : widget.userName);
-      _showExamResultDialog(result!);
+      final result = await FirestoreService.getExamResult(
+          widget.classCode, exam.id, studentId);
+      if (result != null) {
+        _showExamResultDialog(result);
+      }
       return;
     }
 
@@ -318,15 +304,26 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
               onPressed: () => Navigator.pop(ctx),
               child: const Text('Batal')),
           ElevatedButton(
-            onPressed: () {
-              ClassManager.deleteQuestion(widget.classCode, question.title);
+            onPressed: () async {
               Navigator.pop(ctx);
-              _loadData();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                    content: Text('Soal dihapus'),
-                    backgroundColor: Colors.red),
-              );
+              try {
+                await FirestoreService.deleteQuestion(widget.classCode, question.title);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text('Soal dihapus'),
+                        backgroundColor: Colors.red),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                        content: Text('Gagal menghapus: $e'),
+                        backgroundColor: Colors.red),
+                  );
+                }
+              }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.red,
@@ -484,33 +481,51 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
             unselectedLabelStyle: const TextStyle(fontSize: 13),
             tabs: [
               Tab(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.assignment_outlined, size: 16),
-                    const SizedBox(width: 6),
-                    Text('Materi (${_questionsList.length})'),
-                  ],
+                child: StreamBuilder<List<QuizQuestionData>>(
+                  stream: FirestoreService.streamQuestions(widget.classCode),
+                  builder: (_, snap) {
+                    final count = snap.data?.length ?? 0;
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.assignment_outlined, size: 16),
+                        const SizedBox(width: 6),
+                        Text('Materi ($count)'),
+                      ],
+                    );
+                  },
                 ),
               ),
               Tab(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.chat_bubble_outline, size: 16),
-                    const SizedBox(width: 6),
-                    Text('Diskusi${_commentCount > 0 ? ' ($_commentCount)' : ''}'),
-                  ],
+                child: StreamBuilder<List<ClassComment>>(
+                  stream: FirestoreService.streamComments(widget.classCode),
+                  builder: (_, snap) {
+                    final count = snap.data?.length ?? 0;
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.chat_bubble_outline, size: 16),
+                        const SizedBox(width: 6),
+                        Text('Diskusi${count > 0 ? ' ($count)' : ''}'),
+                      ],
+                    );
+                  },
                 ),
               ),
               Tab(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.quiz_outlined, size: 16),
-                    const SizedBox(width: 6),
-                    Text('Ujian (${_examsList.length})'),
-                  ],
+                child: StreamBuilder<List<ExamData>>(
+                  stream: FirestoreService.streamExams(widget.classCode),
+                  builder: (_, snap) {
+                    final count = snap.data?.length ?? 0;
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.quiz_outlined, size: 16),
+                        const SizedBox(width: 6),
+                        Text('Ujian ($count)'),
+                      ],
+                    );
+                  },
                 ),
               ),
             ],
@@ -523,7 +538,32 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
   // ─── TAB 1: MATERI / SOAL ────────────────────────────────────────────────────
 
   Widget _buildMaterialTab() {
-    return _questionsList.isEmpty
+    final studentId = widget.userId.isNotEmpty ? widget.userId : widget.userName;
+    return StreamBuilder<List<QuizQuestionData>>(
+      stream: FirestoreService.streamQuestions(widget.classCode),
+      builder: (context, qSnapshot) {
+        if (qSnapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final questions = qSnapshot.data ?? [];
+        
+        if (_isTeacher) {
+          return _buildMaterialList(questions, []);
+        }
+
+        return StreamBuilder<List<StudentScore>>(
+          stream: FirestoreService.streamStudentScores(widget.classCode, studentId),
+          builder: (context, sSnapshot) {
+            final scores = sSnapshot.data ?? [];
+            return _buildMaterialList(questions, scores);
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildMaterialList(List<QuizQuestionData> questions, List<StudentScore> scores) {
+    return questions.isEmpty
         ? _buildEmptyState(
             icon: Icons.assignment_outlined,
             title: 'Belum ada soal',
@@ -549,9 +589,16 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
             children: [
               ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
-                itemCount: _questionsList.length,
-                itemBuilder: (_, i) =>
-                    _buildQuestionCard(_questionsList[i], i),
+                itemCount: questions.length,
+                itemBuilder: (_, i) {
+                  final question = questions[i];
+                  final score = scores.cast<StudentScore?>().firstWhere(
+                    (s) => s?.questionTitle == question.title,
+                    orElse: () => null,
+                  );
+                  final completed = score != null;
+                  return _buildQuestionCardWidget(question, i, completed, score);
+                },
               ),
               if (_isTeacher)
                 Positioned(
@@ -570,15 +617,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
           );
   }
 
-  Widget _buildQuestionCard(QuizQuestionData question, int index) {
-    final bool completed = !_isTeacher &&
-        ClassManager.hasStudentCompletedQuiz(
-            widget.classCode, question.title, widget.userName);
-    final score = completed
-        ? ClassManager.getStudentScore(
-            widget.classCode, question.title, widget.userName)
-        : null;
-
+  Widget _buildQuestionCardWidget(QuizQuestionData question, int index, bool completed, StudentScore? score) {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
@@ -667,7 +706,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
                 size: completed ? 20 : 14,
                 color: completed ? Colors.green : Colors.grey[400],
               ),
-        onTap: () => _navigateToQuiz(question, index),
+        onTap: () => _navigateToQuiz(question, index, completed, score),
       ),
     );
   }
@@ -688,17 +727,34 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
   // ─── TAB 3: UJIAN ────────────────────────────────────────────────────────────
 
   Widget _buildExamTab() {
-    if (_isTeacher) {
-      return _buildTeacherExamTab();
-    } else {
-      return _buildStudentExamTab();
-    }
+    final studentId = widget.userId.isNotEmpty ? widget.userId : widget.userName;
+    return StreamBuilder<List<ExamData>>(
+      stream: FirestoreService.streamExams(widget.classCode),
+      builder: (context, eSnapshot) {
+        if (eSnapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final exams = eSnapshot.data ?? [];
+        
+        if (_isTeacher) {
+          return _buildTeacherExamTab(exams);
+        }
+
+        return StreamBuilder<List<ExamResult>>(
+          stream: FirestoreService.streamStudentExamResults(widget.classCode, studentId),
+          builder: (context, rSnapshot) {
+            final results = rSnapshot.data ?? [];
+            return _buildStudentExamTab(exams, results, studentId);
+          },
+        );
+      },
+    );
   }
 
-  Widget _buildTeacherExamTab() {
+  Widget _buildTeacherExamTab(List<ExamData> exams) {
     return Stack(
       children: [
-        _examsList.isEmpty
+        exams.isEmpty
             ? _buildEmptyState(
                 icon: Icons.quiz_outlined,
                 title: 'Belum ada ujian',
@@ -706,8 +762,8 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
               )
             : ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
-                itemCount: _examsList.length,
-                itemBuilder: (_, i) => _buildTeacherExamCard(_examsList[i]),
+                itemCount: exams.length,
+                itemBuilder: (_, i) => _buildTeacherExamCard(exams[i]),
               ),
         Positioned(
           bottom: 16,
@@ -722,7 +778,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
                     className: widget.className,
                   ),
                 ),
-              ).then((_) => _loadData());
+              );
             },
             backgroundColor: kPrimaryColor,
             foregroundColor: Colors.white,
@@ -736,106 +792,111 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
   }
 
   Widget _buildTeacherExamCard(ExamData exam) {
-    final results = ClassManager.getExamResults(exam.id);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withAlpha(10),
-              blurRadius: 6,
-              offset: const Offset(0, 2))
-        ],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return StreamBuilder<List<ExamResult>>(
+      stream: FirestoreService.streamExamResults(widget.classCode, exam.id),
+      builder: (context, snapshot) {
+        final results = snapshot.data ?? [];
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                  color: Colors.black.withAlpha(10),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2))
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: exam.isActive ? kLightPurple : Colors.grey[100],
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(Icons.quiz_outlined,
-                      color: exam.isActive ? kPrimaryColor : Colors.grey,
-                      size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(exam.title,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                              color: Colors.black87)),
-                      const SizedBox(height: 2),
-                      Row(
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: exam.isActive ? kLightPurple : Colors.grey[100],
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(Icons.quiz_outlined,
+                          color: exam.isActive ? kPrimaryColor : Colors.grey,
+                          size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.timer_outlined,
-                              size: 12, color: Colors.grey[400]),
-                          const SizedBox(width: 4),
-                          Text('${exam.durationMinutes} menit',
-                              style: TextStyle(
-                                  fontSize: 11, color: Colors.grey[500])),
-                          const SizedBox(width: 10),
-                          Icon(Icons.help_outline,
-                              size: 12, color: Colors.grey[400]),
-                          const SizedBox(width: 4),
-                          Text('${exam.questions.length} soal',
-                              style: TextStyle(
-                                  fontSize: 11, color: Colors.grey[500])),
+                          Text(exam.title,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                  color: Colors.black87)),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Icon(Icons.timer_outlined,
+                                  size: 12, color: Colors.grey[400]),
+                              const SizedBox(width: 4),
+                              Text('${exam.durationMinutes} menit',
+                                  style: TextStyle(
+                                      fontSize: 11, color: Colors.grey[500])),
+                              const SizedBox(width: 10),
+                              Icon(Icons.help_outline,
+                                  size: 12, color: Colors.grey[400]),
+                              const SizedBox(width: 4),
+                              Text('${exam.questions.length} soal',
+                                  style: TextStyle(
+                                      fontSize: 11, color: Colors.grey[500])),
+                            ],
+                          ),
                         ],
                       ),
-                    ],
-                  ),
-                ),
-                _statusBadge(exam.isActive),
-              ],
-            ),
-            if (results.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: kLightPurple,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _miniStat('${results.length}', 'Peserta'),
-                    _miniStat(
-                      '${(results.map((r) => r.percentage).reduce((a, b) => a + b) / results.length).toStringAsFixed(0)}%',
-                      'Rata-rata',
                     ),
-                    _miniStat(
-                      '${results.where((r) => r.cheatingDetected).length}',
-                      'Kecurangan',
-                    ),
+                    _statusBadge(exam.isActive),
                   ],
                 ),
-              ),
-            ],
-          ],
-        ),
-      ),
+                if (results.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: kLightPurple,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _miniStat('${results.length}', 'Peserta'),
+                        _miniStat(
+                          '${(results.map((r) => r.percentage).reduce((a, b) => a + b) / results.length).toStringAsFixed(0)}%',
+                          'Rata-rata',
+                        ),
+                        _miniStat(
+                          '${results.where((r) => r.cheatingDetected).length}',
+                          'Kecurangan',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildStudentExamTab() {
-    final activeExams = _examsList.where((e) => e.isActive).toList();
-    final inactiveExams = _examsList.where((e) => !e.isActive).toList();
+  Widget _buildStudentExamTab(List<ExamData> exams, List<ExamResult> results, String studentId) {
+    final activeExams = exams.where((e) => e.isActive).toList();
+    final inactiveExams = exams.where((e) => !e.isActive).toList();
 
-    if (_examsList.isEmpty) {
+    if (exams.isEmpty) {
       return _buildEmptyState(
         icon: Icons.quiz_outlined,
         title: 'Belum ada ujian',
@@ -849,25 +910,31 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
         if (activeExams.isNotEmpty) ...[
           _sectionLabel('Ujian Tersedia', Colors.green),
           const SizedBox(height: 8),
-          ...activeExams.map((e) => _buildStudentExamCard(e)),
+          ...activeExams.map((e) {
+            final result = results.cast<ExamResult?>().firstWhere(
+              (r) => r?.examId == e.id,
+              orElse: () => null,
+            );
+            return _buildStudentExamCardWidget(e, result != null, studentId, result);
+          }),
           const SizedBox(height: 16),
         ],
         if (inactiveExams.isNotEmpty) ...[
           _sectionLabel('Belum Dibuka', Colors.grey),
           const SizedBox(height: 8),
-          ...inactiveExams.map((e) => _buildStudentExamCard(e)),
+          ...inactiveExams.map((e) {
+            final result = results.cast<ExamResult?>().firstWhere(
+              (r) => r?.examId == e.id,
+              orElse: () => null,
+            );
+            return _buildStudentExamCardWidget(e, result != null, studentId, result);
+          }),
         ],
       ],
     );
   }
 
-  Widget _buildStudentExamCard(ExamData exam) {
-    final studentId =
-        widget.userId.isNotEmpty ? widget.userId : widget.userName;
-    final taken = ClassManager.hasStudentTakenExam(exam.id, studentId);
-    final result =
-        taken ? ClassManager.getExamResult(exam.id, studentId) : null;
-
+  Widget _buildStudentExamCardWidget(ExamData exam, bool taken, String studentId, ExamResult? result) {
     Color cardBorderColor = Colors.transparent;
     if (taken) cardBorderColor = Colors.green.withAlpha(80);
     if (!exam.isActive && !taken) {
@@ -888,7 +955,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
         ],
       ),
       child: InkWell(
-        onTap: () => _navigateToExam(exam),
+        onTap: () => _navigateToExam(exam, taken, studentId),
         borderRadius: BorderRadius.circular(14),
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -955,13 +1022,13 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
-                              color: result.gradeColor.withAlpha(25),
+                              color: _getGradeColor(result.grade).withAlpha(25),
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
                               'Grade ${result.grade}  •  ${result.percentage.toStringAsFixed(0)}%',
                               style: TextStyle(
-                                  color: result.gradeColor,
+                                  color: _getGradeColor(result.grade),
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600),
                             ),
@@ -1007,6 +1074,18 @@ class _ClassDetailScreenState extends State<ClassDetailScreen>
   }
 
   // ─── SHARED WIDGETS ──────────────────────────────────────────────────────────
+
+  Color _getGradeColor(String grade) {
+    switch (grade) {
+      case 'A':
+      case 'B':
+        return Colors.green;
+      case 'C':
+        return Colors.orange;
+      default:
+        return Colors.red;
+    }
+  }
 
   Widget _buildEmptyState({
     required IconData icon,
@@ -1124,60 +1203,56 @@ class _CommentTabView extends StatefulWidget {
 }
 
 class _CommentTabViewState extends State<_CommentTabView> {
-  final TextEditingController _controller = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
-  List<ClassComment> _comments = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
+  final TextEditingController controller = TextEditingController();
+  final ScrollController scrollController = ScrollController();
+  bool isSending = false;
 
   @override
   void dispose() {
-    _controller.dispose();
-    _scrollController.dispose();
+    controller.dispose();
+    scrollController.dispose();
     super.dispose();
   }
 
-  void _load() {
-    setState(() {
-      _comments =
-          ClassManager.getCommentsByClassCode(widget.classCode);
-    });
-  }
+  Future<void> send() async {
+    final text = controller.text.trim();
+    if (text.isEmpty || isSending) return;
 
-  void _send() {
-    final text = _controller.text.trim();
-    if (text.isEmpty) return;
+    setState(() => isSending = true);
+    try {
+      await FirestoreService.addComment(ClassComment(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        classCode: widget.classCode,
+        authorId: widget.userId,
+        authorName: widget.userName,
+        text: text,
+        createdAt: DateTime.now(),
+        authorRole: widget.userRole,
+      ));
+      controller.clear();
+      widget.onCommentAdded();
 
-    ClassManager.addComment(ClassComment(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      classCode: widget.classCode,
-      authorId: widget.userId,
-      authorName: widget.userName,
-      text: text,
-      createdAt: DateTime.now(),
-      authorRole: widget.userRole,
-    ));
-
-    _controller.clear();
-    _load();
-    widget.onCommentAdded();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (scrollController.hasClients) {
+          scrollController.animateTo(
+            scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengirim: $e')),
         );
       }
-    });
+    } finally {
+      if (mounted) setState(() => isSending = false);
+    }
   }
 
-  void _delete(ClassComment comment) {
+  void delete(ClassComment comment) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1190,11 +1265,18 @@ class _CommentTabViewState extends State<_CommentTabView> {
               onPressed: () => Navigator.pop(ctx),
               child: const Text('Batal')),
           ElevatedButton(
-            onPressed: () {
-              ClassManager.deleteComment(comment.id);
+            onPressed: () async {
               Navigator.pop(ctx);
-              _load();
-              widget.onCommentAdded();
+              try {
+                await FirestoreService.deleteComment(widget.classCode, comment.id);
+                widget.onCommentAdded();
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Gagal hapus: $e')),
+                  );
+                }
+              }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.red,
@@ -1209,7 +1291,7 @@ class _CommentTabViewState extends State<_CommentTabView> {
     );
   }
 
-  String _formatTime(DateTime dt) {
+  String formatTime(DateTime dt) {
     final diff = DateTime.now().difference(dt);
     if (diff.inMinutes < 1) return 'Baru saja';
     if (diff.inMinutes < 60) return '${diff.inMinutes} menit lalu';
@@ -1222,8 +1304,21 @@ class _CommentTabViewState extends State<_CommentTabView> {
     return Column(
       children: [
         Expanded(
-          child: _comments.isEmpty
-              ? Center(
+          child: StreamBuilder<List<ClassComment>>(
+            stream: FirestoreService.streamComments(widget.classCode),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError) {
+                return Center(
+                  child: Text('Error: ${snapshot.error}',
+                      style: const TextStyle(color: Colors.red)),
+                );
+              }
+              final comments = snapshot.data ?? [];
+              if (comments.isEmpty) {
+                return Center(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -1245,20 +1340,32 @@ class _CommentTabViewState extends State<_CommentTabView> {
                           style: TextStyle(color: Colors.grey[500])),
                     ],
                   ),
-                )
-              : ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _comments.length,
-                  itemBuilder: (_, i) => _buildBubble(_comments[i]),
-                ),
+                );
+              }
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (scrollController.hasClients) {
+                  scrollController.animateTo(
+                    scrollController.position.maxScrollExtent,
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeOut,
+                  );
+                }
+              });
+              return ListView.builder(
+                controller: scrollController,
+                padding: const EdgeInsets.all(16),
+                itemCount: comments.length,
+                itemBuilder: (_, i) => buildBubble(comments[i]),
+              );
+            },
+          ),
         ),
-        _buildInputBar(),
+        buildInputBar(),
       ],
     );
   }
 
-  Widget _buildBubble(ClassComment comment) {
+  Widget buildBubble(ClassComment comment) {
     final isMe = comment.authorId == widget.userId;
     final isTeacher = comment.authorRole == UserRole.teacher;
 
@@ -1320,7 +1427,7 @@ class _CommentTabViewState extends State<_CommentTabView> {
                 GestureDetector(
                   onLongPress: () {
                     if (isMe || widget.userRole == UserRole.teacher) {
-                      _delete(comment);
+                      delete(comment);
                     }
                   },
                   child: Container(
@@ -1353,7 +1460,7 @@ class _CommentTabViewState extends State<_CommentTabView> {
                   padding:
                       const EdgeInsets.only(top: 4, left: 4, right: 4),
                   child: Text(
-                    _formatTime(comment.createdAt),
+                    formatTime(comment.createdAt),
                     style:
                         TextStyle(fontSize: 10, color: Colors.grey[500]),
                   ),
@@ -1382,7 +1489,7 @@ class _CommentTabViewState extends State<_CommentTabView> {
     );
   }
 
-  Widget _buildInputBar() {
+  Widget buildInputBar() {
     return Container(
       padding: EdgeInsets.only(
         left: 16,
@@ -1403,7 +1510,7 @@ class _CommentTabViewState extends State<_CommentTabView> {
         children: [
           Expanded(
             child: TextField(
-              controller: _controller,
+              controller: controller,
               maxLines: null,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(
@@ -1422,14 +1529,22 @@ class _CommentTabViewState extends State<_CommentTabView> {
           ),
           const SizedBox(width: 8),
           GestureDetector(
-            onTap: _send,
-            child: Container(
+            onTap: isSending ? null : send,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                  color: kPrimaryColor, shape: BoxShape.circle),
-              child: const Icon(Icons.send_rounded,
-                  color: Colors.white, size: 20),
+                  color: isSending ? Colors.grey[300] : kPrimaryColor,
+                  shape: BoxShape.circle),
+              child: isSending
+                  ? const Padding(
+                      padding: EdgeInsets.all(10),
+                      child: CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded,
+                      color: Colors.white, size: 20),
             ),
           ),
         ],

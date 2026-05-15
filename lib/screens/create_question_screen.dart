@@ -6,7 +6,8 @@ import 'package:image_picker/image_picker.dart';
 import 'dart:io';
 
 import '../utils/app_constants.dart'; 
-import '../data/class_manager.dart'; // Import QuizQuestionData dan QuestionOption
+import '../data/class_manager.dart';
+import '../services/firestore_service.dart';
 
 // --- MODEL DATA UNTUK SATU SOAL (tetap lokal untuk state form) ---
 // Model ini adalah local state, BUKAN model data untuk disave ke DB/Manager
@@ -131,8 +132,8 @@ class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
     }
   }
 
-  // --- LOGIC SIMPAN DAN KIRIM KE CLASS MANAGER ---
-  void _saveAllQuestions() {
+  // --- LOGIC SIMPAN KE FIRESTORE ---
+  Future<void> _saveAllQuestions() async {
     // Validasi dasar
     if (_questions.any((q) => q.titleController.text.isEmpty || q.questionController.text.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -145,34 +146,42 @@ class _CreateQuestionScreenState extends State<CreateQuestionScreen> {
     final List<QuizQuestionData> questionsData = _questions.asMap().entries.map((entry) {
         final q = entry.value;
         
-        // Buat List<QuestionOption> dari opsi yang diinput guru
         final List<QuestionOption> options = q.optionControllers.asMap().entries.map((optEntry) {
             return QuestionOption(
                 text: optEntry.value.text,
-                isCorrect: q.isCorrect[optEntry.key], // Ambil status jawaban benar
+                isCorrect: q.isCorrect[optEntry.key],
             );
         }).toList();
 
-        return QuizQuestionData( // <-- Gunakan QuizQuestionData dari class_manager.dart
+        return QuizQuestionData(
             classCode: widget.classCode,
             title: q.titleController.text,
             questionText: q.questionController.text,
             imageFile: q.imageFile,
-            options: options, // Masukkan opsi yang sudah lengkap
+            options: options,
         );
     }).toList();
     
-    // 2. Simpan ke ClassManager
-    ClassManager.addQuestionsToClass(widget.classCode, questionsData); 
+    try {
+      // 2. ✅ Simpan ke Firestore — tersedia di semua HP
+      for (final question in questionsData) {
+        await FirestoreService.addQuestion(question);
+      }
 
-    // 3. Beri sinyal sukses kembali ke ClassDetailScreen
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_questions.length} soal berhasil disimpan ke kelas ${widget.classCode}!'),
-        backgroundColor: Colors.green,
-      ),
-    );
-    Navigator.pop(context, 'success'); 
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${_questions.length} soal berhasil disimpan ke kelas ${widget.classCode}!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      Navigator.pop(context, 'success');
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan soal: $e'), backgroundColor: Colors.red),
+      );
+    }
   }
 
   // --- WIDGET DINAMIS UNTUK SATU SOAL ---

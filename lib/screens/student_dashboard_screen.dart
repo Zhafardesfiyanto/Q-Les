@@ -1,5 +1,3 @@
-// lib/screens/student_dashboard_screen.dart
-
 import 'settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -10,13 +8,7 @@ import '../utils/app_constants.dart';
 import 'class_detail_screen.dart';
 import '../data/class_manager.dart';
 import '../services/class_service.dart';
-
-// Jika ClassManager.dart berisi definisi ClassData, Anda TIDAK perlu
-// import file ClassData.dart secara terpisah.
-
-// Ambil definisi ClassData secara eksplisit jika ClassManager.dart tidak dieksekusi dulu
-// atau jika model tersebut terpisah. Karena ClassManager.dart Anda sudah memasukkan model:
-// Ini sudah membawa ClassData
+import '../services/firestore_service.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
   const StudentDashboardScreen({super.key});
@@ -29,7 +21,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   final TextEditingController _classCodeController = TextEditingController();
   bool _isJoinClassVisible = false;
 
-  // Variabel state untuk menampung data user yang diambil secara dinamis
+  // Variables
   String _currentName = 'Loading...';
   String _currentEmail = '';
   UserRole _currentRole = UserRole.student;
@@ -37,8 +29,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   bool _isProfileLoading = true;
   bool _isJoining = false;
 
-  // Daftar kelas yang diikuti (diambil dari Firestore)
   List<ClassData> _joinedClasses = [];
+  int _currentIndex = 0; // For bottom nav
+  List<ExamData> _upcomingExams = [];
+  int _completedExamsCount = 0;
+  int _studyHours = 0;
 
   @override
   void initState() {
@@ -49,7 +44,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Future<void> _loadInitialData() async {
     await _fetchUserData();
     await _fetchJoinedClasses();
-
     if (mounted) {
       setState(() {
         _isProfileLoading = false;
@@ -60,13 +54,39 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Future<void> _fetchJoinedClasses() async {
     try {
       final classes = await ClassService.fetchStudentJoinedClasses();
+      
+      List<ExamData> allUpcoming = [];
+      int completed = 0;
+      
+      if (FirebaseAuth.instance.currentUser != null) {
+        final uid = FirebaseAuth.instance.currentUser!.uid;
+        for (var c in classes) {
+          final examsSnap = await FirebaseFirestore.instance.collection('classes').doc(c.code).collection('exams').where('isActive', isEqualTo: true).get();
+          for (var doc in examsSnap.docs) {
+            allUpcoming.add(ExamData(
+              id: doc.id,
+              classCode: c.code,
+              title: doc['title'] ?? '',
+              durationMinutes: doc['durationMinutes'] ?? 0,
+              isActive: doc['isActive'] ?? false,
+              questions: [],
+            ));
+          }
+          final resultsSnap = await FirebaseFirestore.instance.collection('classes').doc(c.code).collection('examResults').where('studentId', isEqualTo: uid).get();
+          completed += resultsSnap.docs.length;
+        }
+      }
+
       if (mounted) {
         setState(() {
           _joinedClasses = classes;
+          _upcomingExams = allUpcoming;
+          _completedExamsCount = completed;
+          _studyHours = completed * 2; // Rough estimate
         });
       }
     } catch (e) {
-      // Gagal fetch — tampilkan list kosong
+      // Ignore
     }
   }
 
@@ -76,14 +96,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     super.dispose();
   }
 
-  // ================= FUNGSI PENGAMBIL DATA FIREBASE =================
   Future<void> _fetchUserData() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
 
-    final userRef = FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid);
+    final userRef = FirebaseFirestore.instance.collection('users').doc(user.uid);
     final snapshot = await userRef.get();
     final String emailDariAuth = user.email ?? 'Email Not Found';
 
@@ -108,12 +125,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     }
   }
 
-  // ================= LOGIKA KELAS DAN NAVIGASI =================
   void _showErrorDialog(String message) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Error Bergabung Kelas'),
+        title: const Text('Error'),
         content: Text(message),
         actions: [
           TextButton(
@@ -150,7 +166,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
     setState(() => _isJoining = true);
     try {
-      // Validasi + join via Firestore (otomatis sinkron ke semua HP)
       final joinedClass = await ClassService.joinClass(code);
 
       if (mounted) {
@@ -185,15 +200,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   void _navigateToEditProfile() async {
     if (_isProfileLoading) return;
-
-    setState(() => _isProfileLoading = true);
-    await _fetchUserData();
-    
-    if (mounted) {
-      setState(() => _isProfileLoading = false);
-    }
-
-    if (!mounted) return;
     final result = await Navigator.push(
       context,
       MaterialPageRoute(
@@ -206,95 +212,54 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       ),
     );
     if (result == true) {
-      setState(() => _isProfileLoading = true);
-      await _fetchUserData();
-      if (mounted) {
-        setState(() => _isProfileLoading = false);
-      }
+      _loadInitialData();
     }
   }
 
-  void _navigateToSettings() async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => SettingsScreen(
-          userRole: _currentRole,
-          userName: _currentName,
-          userEmail: _currentEmail,
+  Widget _buildStatCard(IconData icon, String title, String value, String? subtitle) {
+    return Expanded(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.grey.shade200),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.02),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            )
+          ],
         ),
-      ),
-    );
-    
-    if (mounted) {
-      setState(() => _isProfileLoading = true);
-      await _fetchUserData();
-      if (mounted) {
-        setState(() => _isProfileLoading = false);
-      }
-    }
-  }
-
-  // ================= UI & WIDGET KECIL =================
-
-  Widget _buildClassCard(ClassData classItem) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16.0),
-      child: GestureDetector(
-        onTap: () => _navigateToClassDetail(classItem),
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: [
-              BoxShadow(
-                // FIX FINAL: Ganti Colors.grey[400]!.copyWith(opacity: 0.1)
-                // dengan warna non-nullable (misalnya hitam dengan opasitas rendah)
-                color: const Color.fromRGBO(
-                  0,
-                  0,
-                  0,
-                  0.05,
-                ), // Hitam dengan opacity 5% (simulasi abu-abu muda)
-                spreadRadius: 1,
-                blurRadius: 5,
-                offset: const Offset(0, 3),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2563EB),
+                borderRadius: BorderRadius.circular(10),
               ),
-            ],
-          ),
-          padding: const EdgeInsets.all(16.0),
-          child: Row(
-            children: [
-              const Icon(Icons.menu_book, color: Colors.green, size: 30),
-              const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    classItem.name,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 18,
-                      color: Colors.black87,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Code: ${classItem.code}',
-                    style: TextStyle(color: Colors.grey[600], fontSize: 14),
-                  ),
-                  Text(
-                    '${ClassManager.getQuestionCountByCode(classItem.code)} questions',
-                    style: TextStyle(
-                      color: Colors.red[400],
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+              child: Icon(icon, color: Colors.white, size: 20),
+            ),
+            const SizedBox(height: 12),
+            Text(title, style: TextStyle(color: Colors.grey.shade600, fontSize: 11, fontWeight: FontWeight.w500)),
+            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.black87)),
+                if (subtitle != null) ...[
+                  const SizedBox(width: 2),
+                  Text(subtitle, style: TextStyle(fontSize: 10, color: Colors.grey.shade500)),
+                ]
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -302,208 +267,446 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     if (_isProfileLoading) {
-      return const Scaffold(
-        backgroundColor: Colors.white,
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(backgroundColor: Colors.white, body: Center(child: CircularProgressIndicator()));
     }
 
-    Widget mainContent;
-    if (_joinedClasses.isEmpty) {
-      mainContent = SliverFillRemaining(
-        hasScrollBody: false,
-        child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.book_outlined, size: 100, color: Colors.grey[300]),
-              const SizedBox(height: 24),
-              Text(
-                'No classes yet',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: Colors.grey[700],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 40.0),
-                child: Text(
-                  'Join a class using the code from your teacher',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: Colors.grey[500],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 100),
-            ],
-          ),
-        ),
-      );
-    } else {
-      mainContent = SliverPadding(
-        padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
-        sliver: SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) => _buildClassCard(_joinedClasses[index]),
-            childCount: _joinedClasses.length,
-          ),
-        ),
-      );
-    }
+    String firstName = _currentName.split(' ').first;
 
     return Scaffold(
-      backgroundColor: Colors.grey[50],
-      body: CustomScrollView(
-        slivers: [
-          // 1. App Bar
-          SliverAppBar(
-            backgroundColor: Colors.white,
-            automaticallyImplyLeading: false,
-            pinned: true,
-            elevation: 0,
-            toolbarHeight: 80,
-            title: Column(
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Hello, $_currentName',
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Student Dashboard',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: Colors.grey[600],
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              IconButton(
-                icon: const Icon(
-                  Icons.person_outline,
-                  color: Colors.black54,
-                  size: 28,
-                ),
-                onPressed: _navigateToEditProfile,
-              ),
-              IconButton(
-                icon: Icon(
-                  Icons.settings_outlined,
-                  color: Colors.grey[700],
-                  size: 28,
-                ),
-                onPressed: _navigateToSettings,
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-
-          // 2. Header My Classes & Tombol +
-          SliverPadding(
-            padding: const EdgeInsets.only(left: 24, right: 24, top: 10),
-            sliver: SliverToBoxAdapter(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'My Classes',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: Colors.black87,
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: _toggleJoinClassInput,
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.green[600],
-                        shape: BoxShape.circle,
-                      ),
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 200),
-                        child: Icon(
-                          _isJoinClassVisible ? Icons.close : Icons.add,
-                          key: ValueKey<bool>(_isJoinClassVisible),
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // 3. Join Class Input
-          SliverToBoxAdapter(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeInOut,
-              height: _isJoinClassVisible ? 80 : 0,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 24.0,
-                vertical: 10.0,
-              ),
-              child: SingleChildScrollView(
-                physics: const NeverScrollableScrollPhysics(),
-                child: Row(
+                // Header
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
-                      child: CustomTextField(
-                        controller: _classCodeController,
-                        hintText: 'Enter class code (e.g., TCH123)',
-                        keyboardType: TextInputType.text,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Halo, $firstName! 👋', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          const SizedBox(height: 4),
+                          Text('Semangat belajar hari ini!', style: TextStyle(color: Colors.grey.shade600, fontSize: 14)),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    ElevatedButton(
-                      onPressed: _isJoining ? null : _onJoinClassSubmitted,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green[600],
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 16,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        elevation: 0,
-                      ),
-                      child: _isJoining
-                          ? const SizedBox(
-                              width: 24,
-                              height: 24,
-                              child: CircularProgressIndicator(
-                                color: Colors.white,
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : const Text(
-                              'Join',
-                              style: TextStyle(fontWeight: FontWeight.bold),
+                    Row(
+                      children: [
+                        Stack(
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.notifications_outlined, size: 28),
+                              onPressed: () {},
                             ),
+                            Positioned(
+                              right: 12,
+                              top: 12,
+                              child: Container(
+                                padding: const EdgeInsets.all(2),
+                                decoration: const BoxDecoration(color: Color(0xFF2563EB), shape: BoxShape.circle),
+                                constraints: const BoxConstraints(minWidth: 14, minHeight: 14),
+                                child: const Text('3', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
+                              ),
+                            ),
+                          ],
+                        ),
+                        GestureDetector(
+                          onTap: _navigateToEditProfile,
+                          child: CircleAvatar(
+                            radius: 20,
+                            backgroundColor: Colors.grey.shade200,
+                            backgroundImage: _currentPhotoUrl != null ? NetworkImage(_currentPhotoUrl!) : null,
+                            child: _currentPhotoUrl == null ? const Icon(Icons.person, color: Colors.grey) : null,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 20),
+                
+                // Search Bar
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search, color: Colors.grey.shade500),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          decoration: InputDecoration(
+                            hintText: 'Cari materi, kelas, atau topik...',
+                            hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 14),
+                            border: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Stats Row
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _buildStatCard(Icons.menu_book, 'Kelas Aktif', '${_joinedClasses.length}', null),
+                    _buildStatCard(Icons.assignment, 'Tugas\nMendatang', '${_upcomingExams.length}', null),
+                    _buildStatCard(Icons.emoji_events, 'Pencapaian', '$_completedExamsCount', null),
+                    _buildStatCard(Icons.schedule, 'Waktu\nBelajar', '$_studyHours', 'jam'),
+                  ],
+                ),
+                const SizedBox(height: 24),
+
+                // Lanjutkan Belajar Banner
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Lanjutkan Belajar', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                          const Icon(Icons.chevron_right, color: Colors.white),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 60,
+                              height: 60,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Center(child: Icon(Icons.play_circle_fill, color: Color(0xFF2563EB), size: 36)),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(8)),
+                                    child: Text(_joinedClasses.isNotEmpty ? _joinedClasses.first.name.toUpperCase() : 'BELUM ADA KELAS', style: const TextStyle(color: Color(0xFF2563EB), fontSize: 10, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(_joinedClasses.isNotEmpty ? 'Lanjutkan materi terakhir' : 'Belum ada aktivitas', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF1E293B)), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      Text('$_completedExamsCount Tugas Selesai', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(4),
+                                          child: LinearProgressIndicator(
+                                            value: _joinedClasses.isEmpty ? 0 : 0.75,
+                                            backgroundColor: Colors.grey.shade200,
+                                            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF2563EB)),
+                                            minHeight: 6,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Join Class Toggle
+                if (_isJoinClassVisible)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 20),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF2563EB).withOpacity(0.3)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Gabung Kelas Baru', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: CustomTextField(
+                                controller: _classCodeController,
+                                hintText: 'Masukkan kode kelas',
+                                keyboardType: TextInputType.text,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            ElevatedButton(
+                              onPressed: _isJoining ? null : _onJoinClassSubmitted,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF2563EB),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+                              ),
+                              child: _isJoining ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Text('Gabung', style: TextStyle(color: Colors.white)),
+                            )
+                          ],
+                        )
+                      ],
+                    ),
+                  ),
+
+                // Kelas Saya Header
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Kelas Saya', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                    Row(
+                      children: [
+                        IconButton(
+                          onPressed: _toggleJoinClassInput,
+                          icon: Icon(_isJoinClassVisible ? Icons.close : Icons.add_circle_outline, color: const Color(0xFF2563EB)),
+                        ),
+                        const Text('Lihat semua', style: TextStyle(color: Color(0xFF2563EB), fontSize: 14, fontWeight: FontWeight.w600)),
+                      ],
+                    )
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // Horizontal Class List
+                SizedBox(
+                  height: 160,
+                  child: _joinedClasses.isEmpty
+                      ? Center(child: Text('Belum ada kelas.', style: TextStyle(color: Colors.grey.shade500)))
+                      : ListView.builder(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _joinedClasses.length,
+                          itemBuilder: (context, index) {
+                            final c = _joinedClasses[index];
+                            return GestureDetector(
+                              onTap: () => _navigateToClassDetail(c),
+                              child: Container(
+                                width: 140,
+                                margin: const EdgeInsets.only(right: 16),
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF8FAFC),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+                                      child: const Icon(Icons.calculate, color: Color(0xFF2563EB), size: 28), // Mock icon
+                                    ),
+                                    const Spacer(),
+                                    Text(c.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E293B)), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        const CircleAvatar(radius: 8, backgroundColor: Colors.grey),
+                                        const SizedBox(width: 4),
+                                        Expanded(child: Text('Kode: ${c.code}', style: TextStyle(color: Colors.grey.shade600, fontSize: 10), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: LinearProgressIndicator(
+                                        value: 1.0, 
+                                        backgroundColor: Colors.grey.shade300,
+                                        valueColor: AlwaysStoppedAnimation<Color>(Colors.green.shade400),
+                                        minHeight: 4,
+                                      ),
+                                    )
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+                const SizedBox(height: 24),
+
+                // Tugas Mendatang
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Tugas Mendatang', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1E293B))),
+                    const Text('Lihat semua', style: TextStyle(color: Color(0xFF2563EB), fontSize: 14, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                
+                // Tugas List
+                _upcomingExams.isEmpty
+                    ? Center(child: Text('Tidak ada tugas mendatang', style: TextStyle(color: Colors.grey.shade500)))
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: _upcomingExams.length > 3 ? 3 : _upcomingExams.length,
+                        itemBuilder: (context, index) {
+                          final exam = _upcomingExams[index];
+                          final classData = _joinedClasses.firstWhere((c) => c.code == exam.classCode, orElse: () => ClassData(name: 'Unknown', code: '', teacherUid: ''));
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: Colors.grey.shade200),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(color: const Color(0xFF2563EB).withOpacity(0.1), shape: BoxShape.circle),
+                                  child: const Icon(Icons.assignment, color: Color(0xFF2563EB)),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(exam.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                      const SizedBox(height: 4),
+                                      Text(classData.name, style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(12)),
+                                  child: const Text('Aktif', style: TextStyle(color: Color(0xFF2563EB), fontSize: 10, fontWeight: FontWeight.bold)),
+                                )
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                const SizedBox(height: 24),
+
+                // Calendar
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Kalender', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                          Row(
+                            children: [
+                              Text('${DateTime.now().month}/${DateTime.now().year}', style: const TextStyle(color: Colors.white, fontSize: 14)),
+                              const Icon(Icons.keyboard_arrow_down, color: Colors.white),
+                            ],
+                          )
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: List.generate(5, (index) {
+                          final today = DateTime.now();
+                          final dayDate = today.add(Duration(days: index - 2));
+                          final days = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+                          bool isToday = index == 2;
+                          return Container(
+                            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: isToday ? Colors.white : Colors.transparent,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Column(
+                              children: [
+                                Text(days[dayDate.weekday % 7], style: TextStyle(color: isToday ? Colors.grey.shade600 : Colors.white70, fontSize: 12)),
+                                const SizedBox(height: 8),
+                                Text('${dayDate.day}', style: TextStyle(color: isToday ? Colors.black87 : Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          );
+                        }),
+                      )
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 24),
+              ],
             ),
           ),
-
-          // 4. Konten Utama
-          mainContent,
+        ),
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _currentIndex,
+        onTap: (index) {
+          setState(() {
+            _currentIndex = index;
+            if (index == 4) { // Akun
+               _navigateToEditProfile();
+               _currentIndex = 0; // Revert to home to avoid stuck state
+            } else if (index == 3) { // Pengaturan
+               Navigator.push(
+                 context,
+                 MaterialPageRoute(
+                   builder: (context) => SettingsScreen(
+                     userRole: _currentRole,
+                     userName: _currentName,
+                     userEmail: _currentEmail,
+                   ),
+                 ),
+               ).then((_) => setState(() => _currentIndex = 0));
+            }
+          });
+        },
+        type: BottomNavigationBarType.fixed,
+        selectedItemColor: const Color(0xFF2563EB),
+        unselectedItemColor: Colors.grey.shade400,
+        showUnselectedLabels: true,
+        selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 10),
+        unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.normal, fontSize: 10),
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.home_filled), label: 'Beranda'),
+          BottomNavigationBarItem(icon: Icon(Icons.menu_book), label: 'Kelas'),
+          BottomNavigationBarItem(icon: Icon(Icons.assignment_outlined), label: 'Tugas'),
+          BottomNavigationBarItem(icon: Icon(Icons.settings_outlined), label: 'Pengaturan'),
+          BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: 'Akun'),
         ],
       ),
     );

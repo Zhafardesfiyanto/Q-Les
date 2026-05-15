@@ -107,11 +107,13 @@ class ExamData {
 
 class ExamQuestion {
   final String questionText;
+  final String? imageUrl;
   final List<String> options;
   final int correctIndex;
 
   ExamQuestion({
     required this.questionText,
+    this.imageUrl,
     required this.options,
     required this.correctIndex,
   });

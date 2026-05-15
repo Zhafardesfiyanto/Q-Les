@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import '../utils/app_constants.dart';
 import '../data/class_manager.dart';
+import '../services/firestore_service.dart';
 import 'create_exam_screen.dart';
 
 class ExamManagementScreen extends StatefulWidget {
@@ -21,6 +22,7 @@ class ExamManagementScreen extends StatefulWidget {
 
 class _ExamManagementScreenState extends State<ExamManagementScreen> {
   List<ExamData> _exams = [];
+  bool _isLoading = true;
 
   @override
   void initState() {
@@ -28,10 +30,19 @@ class _ExamManagementScreenState extends State<ExamManagementScreen> {
     _loadExams();
   }
 
-  void _loadExams() {
-    setState(() {
-      _exams = ClassManager.getExamsByClassCode(widget.classCode);
-    });
+  Future<void> _loadExams() async {
+    try {
+      // ✅ Ambil dari Firestore
+      final exams = await FirestoreService.streamExams(widget.classCode).first;
+      if (mounted) {
+        setState(() {
+          _exams = exams;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   void _navigateToCreate() async {
@@ -52,15 +63,26 @@ class _ExamManagementScreenState extends State<ExamManagementScreen> {
     }
   }
 
-  void _toggleActive(ExamData exam) {
-    ClassManager.toggleExamActive(exam.id);
-    _loadExams();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(exam.isActive ? 'Ujian dinonaktifkan' : 'Ujian diaktifkan'),
-        backgroundColor: exam.isActive ? Colors.orange : Colors.green,
-      ),
-    );
+  Future<void> _toggleActive(ExamData exam) async {
+    try {
+      // ✅ Toggle di Firestore
+      await FirestoreService.toggleExamActive(widget.classCode, exam.id);
+      await _loadExams();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(exam.isActive ? 'Ujian dinonaktifkan' : 'Ujian diaktifkan'),
+            backgroundColor: exam.isActive ? Colors.orange : Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal: $e')),
+        );
+      }
+    }
   }
 
   void _deleteExam(ExamData exam) {
@@ -77,10 +99,19 @@ class _ExamManagementScreenState extends State<ExamManagementScreen> {
               onPressed: () => Navigator.pop(ctx),
               child: const Text('Batal')),
           ElevatedButton(
-            onPressed: () {
-              ClassManager.deleteExam(exam.id);
+            onPressed: () async {
               Navigator.pop(ctx);
-              _loadExams();
+              try {
+                // ✅ Hapus dari Firestore
+                await FirestoreService.deleteExam(widget.classCode, exam.id);
+                await _loadExams();
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Gagal hapus: $e')),
+                  );
+                }
+              }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.red,
@@ -142,13 +173,15 @@ class _ExamManagementScreenState extends State<ExamManagementScreen> {
           ),
         ],
       ),
-      body: _exams.isEmpty
-          ? _buildEmptyState()
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _exams.length,
-              itemBuilder: (_, i) => _buildExamCard(_exams[i]),
-            ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _exams.isEmpty
+              ? _buildEmptyState()
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _exams.length,
+                  itemBuilder: (_, i) => _buildExamCard(_exams[i]),
+                ),
     );
   }
 
@@ -195,176 +228,181 @@ class _ExamManagementScreenState extends State<ExamManagementScreen> {
   }
 
   Widget _buildExamCard(ExamData exam) {
-    final results = ClassManager.getExamResults(exam.id);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withOpacity(0.05),
-              blurRadius: 8,
-              offset: const Offset(0, 2))
-        ],
-      ),
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: exam.isActive ? kLightPurple : Colors.grey[100],
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.quiz_outlined,
-                    color: exam.isActive ? kPrimaryColor : Colors.grey,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(exam.title,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                              color: Colors.black87)),
-                      const SizedBox(height: 4),
-                      Row(
+    return StreamBuilder<List<ExamResult>>(
+      stream: FirestoreService.streamExamResults(widget.classCode, exam.id),
+      builder: (context, snapshot) {
+        final results = snapshot.data ?? [];
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                  color: Colors.black.withOpacity(0.05),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2))
+            ],
+          ),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: exam.isActive ? kLightPurple : Colors.grey[100],
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.quiz_outlined,
+                        color: exam.isActive ? kPrimaryColor : Colors.grey,
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.timer_outlined,
-                              size: 13, color: Colors.grey[500]),
-                          const SizedBox(width: 4),
-                          Text('${exam.durationMinutes} menit',
-                              style: TextStyle(
-                                  fontSize: 12, color: Colors.grey[500])),
-                          const SizedBox(width: 12),
-                          Icon(Icons.help_outline,
-                              size: 13, color: Colors.grey[500]),
-                          const SizedBox(width: 4),
-                          Text('${exam.questions.length} soal',
-                              style: TextStyle(
-                                  fontSize: 12, color: Colors.grey[500])),
+                          Text(exam.title,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                  color: Colors.black87)),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Icon(Icons.timer_outlined,
+                                  size: 13, color: Colors.grey[500]),
+                              const SizedBox(width: 4),
+                              Text('${exam.durationMinutes} menit',
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.grey[500])),
+                              const SizedBox(width: 12),
+                              Icon(Icons.help_outline,
+                                  size: 13, color: Colors.grey[500]),
+                              const SizedBox(width: 4),
+                              Text('${exam.questions.length} soal',
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.grey[500])),
+                            ],
+                          ),
                         ],
+                      ),
+                    ),
+                    // Status badge
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: exam.isActive
+                            ? Colors.green[50]
+                            : Colors.grey[100],
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: exam.isActive
+                              ? Colors.green[300]!
+                              : Colors.grey[300]!,
+                        ),
+                      ),
+                      child: Text(
+                        exam.isActive ? 'Aktif' : 'Nonaktif',
+                        style: TextStyle(
+                          color: exam.isActive ? Colors.green : Colors.grey,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Stats row
+              if (results.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: kLightPurple,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _miniStat('${results.length}', 'Peserta'),
+                      _miniStat(
+                        '${(results.map((r) => r.percentage).reduce((a, b) => a + b) / results.length).toStringAsFixed(0)}%',
+                        'Rata-rata',
+                      ),
+                      _miniStat(
+                        '${results.where((r) => r.cheatingDetected).length}',
+                        'Kecurangan',
                       ),
                     ],
                   ),
                 ),
-                // Status badge
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: exam.isActive
-                        ? Colors.green[50]
-                        : Colors.grey[100],
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: exam.isActive
-                          ? Colors.green[300]!
-                          : Colors.grey[300]!,
-                    ),
-                  ),
-                  child: Text(
-                    exam.isActive ? 'Aktif' : 'Nonaktif',
-                    style: TextStyle(
-                      color: exam.isActive ? Colors.green : Colors.grey,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
 
-          // Stats row
-          if (results.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: kLightPurple,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _miniStat('${results.length}', 'Peserta'),
-                  _miniStat(
-                    '${(results.map((r) => r.percentage).reduce((a, b) => a + b) / results.length).toStringAsFixed(0)}%',
-                    'Rata-rata',
-                  ),
-                  _miniStat(
-                    '${results.where((r) => r.cheatingDetected).length}',
-                    'Kecurangan',
-                  ),
-                ],
-              ),
-            ),
-
-          // Action buttons
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _viewResults(exam),
-                    icon: const Icon(Icons.bar_chart, size: 16),
-                    label: Text('Hasil (${results.length})'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: kPrimaryColor,
-                      side: BorderSide(color: kPrimaryColor.withOpacity(0.4)),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8)),
-                      padding: const EdgeInsets.symmetric(vertical: 8),
+              // Action buttons
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _viewResults(exam),
+                        icon: const Icon(Icons.bar_chart, size: 16),
+                        label: Text('Hasil (${results.length})'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: kPrimaryColor,
+                          side: BorderSide(color: kPrimaryColor.withOpacity(0.4)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () => _toggleActive(exam),
-                    icon: Icon(
-                        exam.isActive ? Icons.pause_circle_outline : Icons.play_circle_outline,
-                        size: 16),
-                    label: Text(exam.isActive ? 'Nonaktifkan' : 'Aktifkan'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor:
-                          exam.isActive ? Colors.orange : Colors.green,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8)),
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () => _toggleActive(exam),
+                        icon: Icon(
+                            exam.isActive ? Icons.pause_circle_outline : Icons.play_circle_outline,
+                            size: 16),
+                        label: Text(exam.isActive ? 'Nonaktifkan' : 'Aktifkan'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor:
+                              exam.isActive ? Colors.orange : Colors.green,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      onPressed: () => _deleteExam(exam),
+                      icon: const Icon(Icons.delete_outline,
+                          color: Colors.red, size: 20),
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.red[50],
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                IconButton(
-                  onPressed: () => _deleteExam(exam),
-                  icon: const Icon(Icons.delete_outline,
-                      color: Colors.red, size: 20),
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.red[50],
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8)),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -410,8 +448,24 @@ class _ExamResultsListScreenState extends State<ExamResultsListScreen>
 
   @override
   Widget build(BuildContext context) {
-    final results = ClassManager.getExamResults(widget.exam.id);
-    final cheaters = results.where((r) => r.cheatingDetected).toList();
+    // ✅ Gunakan StreamBuilder dari Firestore
+    return StreamBuilder<List<ExamResult>>(
+      stream: FirestoreService.streamExamResults(
+          widget.exam.classCode, widget.exam.id),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final results = snapshot.data ?? [];
+        final cheaters = results.where((r) => r.cheatingDetected).toList();
+        return _buildScaffold(context, results, cheaters);
+      },
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context, List<ExamResult> results, List<ExamResult> cheaters) {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF5F5F5),

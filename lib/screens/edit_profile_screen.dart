@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import '../utils/app_constants.dart'; 
 
 class EditProfileScreen extends StatefulWidget {
@@ -94,17 +95,31 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final String newName = _nameController.text.trim();
     
     try {
+      // 0. Upload Foto Profil jika ada perubahan
+      String? photoUrl = _user!.photoURL;
+      if (_imageFile != null) {
+        final storageRef = FirebaseStorage.instance
+            .ref()
+            .child('profile_pictures')
+            .child('${_user!.uid}.jpg');
+            
+        await storageRef.putFile(_imageFile!);
+        photoUrl = await storageRef.getDownloadURL();
+        await _user!.updatePhotoURL(photoUrl);
+      }
+
       // 1. Perbarui Nama di Firebase Authentication
       if (newName != _user!.displayName) {
         await _user!.updateDisplayName(newName);
       }
       
-      // 2. Perbarui Nama di Firestore
+      // 2. Perbarui Nama dan Foto di Firestore
       await FirebaseFirestore.instance
           .collection('users')
           .doc(_user!.uid)
           .update({
             'name': newName,
+            if (photoUrl != null) 'photoUrl': photoUrl,
           });
 
       if (!mounted) return; 

@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import '../utils/app_constants.dart';
 import '../data/class_manager.dart';
+import '../services/firestore_service.dart';
 
 class ClassCommentScreen extends StatefulWidget {
   final String classCode;
@@ -27,13 +28,7 @@ class ClassCommentScreen extends StatefulWidget {
 class _ClassCommentScreenState extends State<ClassCommentScreen> {
   final TextEditingController _commentController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  List<ClassComment> _comments = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadComments();
-  }
+  bool _isSending = false;
 
   @override
   void dispose() {
@@ -42,39 +37,46 @@ class _ClassCommentScreenState extends State<ClassCommentScreen> {
     super.dispose();
   }
 
-  void _loadComments() {
-    setState(() {
-      _comments = ClassManager.getCommentsByClassCode(widget.classCode);
-    });
-  }
-
-  void _sendComment() {
+  Future<void> _sendComment() async {
     final text = _commentController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || _isSending) return;
 
-    final comment = ClassComment(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      classCode: widget.classCode,
-      authorId: widget.userId,
-      authorName: widget.userName,
-      text: text,
-      createdAt: DateTime.now(),
-      authorRole: widget.userRole,
-    );
+    setState(() => _isSending = true);
 
-    ClassManager.addComment(comment);
-    _commentController.clear();
-    _loadComments();
+    try {
+      final comment = ClassComment(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        classCode: widget.classCode,
+        authorId: widget.userId,
+        authorName: widget.userName,
+        text: text,
+        createdAt: DateTime.now(),
+        authorRole: widget.userRole,
+      );
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
+      // ✅ Simpan ke Firestore (bukan RAM)
+      await FirestoreService.addComment(comment);
+      _commentController.clear();
+
+      // Scroll ke bawah setelah kirim
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients) {
+          _scrollController.animateTo(
+            _scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengirim pesan: $e')),
         );
       }
-    });
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
   }
 
   void _deleteComment(ClassComment comment) {
@@ -90,10 +92,18 @@ class _ClassCommentScreenState extends State<ClassCommentScreen> {
             child: const Text('Batal'),
           ),
           ElevatedButton(
-            onPressed: () {
-              ClassManager.deleteComment(comment.id);
+            onPressed: () async {
               Navigator.pop(ctx);
-              _loadComments();
+              try {
+                // ✅ Hapus dari Firestore
+                await FirestoreService.deleteComment(widget.classCode, comment.id);
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Gagal menghapus: $e')),
+                  );
+                }
+              }
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.red,
@@ -137,15 +147,47 @@ class _ClassCommentScreenState extends State<ClassCommentScreen> {
       body: Column(
         children: [
           Expanded(
-            child: _comments.isEmpty
-                ? _buildEmptyState()
-                : ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.all(16),
-                    itemCount: _comments.length,
-                    itemBuilder: (context, index) =>
-                        _buildCommentBubble(_comments[index]),
-                  ),
+            // ✅ StreamBuilder — auto-update real-time dari Firestore
+            child: StreamBuilder<List<ClassComment>>(
+              stream: FirestoreService.streamComments(widget.classCode),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Text('Terjadi error: ${snapshot.error}',
+                        style: const TextStyle(color: Colors.red)),
+                  );
+                }
+
+                final comments = snapshot.data ?? [];
+
+                if (comments.isEmpty) {
+                  return _buildEmptyState();
+                }
+
+                // Auto-scroll ke bawah saat ada pesan baru
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (_scrollController.hasClients) {
+                    _scrollController.animateTo(
+                      _scrollController.position.maxScrollExtent,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOut,
+                    );
+                  }
+                });
+
+                return ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.all(16),
+                  itemCount: comments.length,
+                  itemBuilder: (context, index) =>
+                      _buildCommentBubble(comments[index]),
+                );
+              },
+            ),
           ),
           _buildInputBar(),
         ],
@@ -349,16 +391,23 @@ class _ClassCommentScreenState extends State<ClassCommentScreen> {
           ),
           const SizedBox(width: 8),
           GestureDetector(
-            onTap: _sendComment,
-            child: Container(
+            onTap: _isSending ? null : _sendComment,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: kPrimaryColor,
+                color: _isSending ? Colors.grey[300] : kPrimaryColor,
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.send_rounded,
-                  color: Colors.white, size: 20),
+              child: _isSending
+                  ? const Padding(
+                      padding: EdgeInsets.all(10),
+                      child: CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded,
+                      color: Colors.white, size: 20),
             ),
           ),
         ],

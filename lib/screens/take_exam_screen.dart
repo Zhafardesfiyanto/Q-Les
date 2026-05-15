@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../utils/app_constants.dart';
 import '../data/class_manager.dart';
+import '../services/firestore_service.dart';
 import 'exam_result_screen.dart';
 
 class TakeExamScreen extends StatefulWidget {
@@ -57,19 +58,21 @@ class _TakeExamScreenState extends State<TakeExamScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_submitted) return;
-    if (_lastState == AppLifecycleState.resumed &&
-        state == AppLifecycleState.paused) {
-      _appSwitchCount++;
-      _lastState = state;
-      if (!_cheatingWarningShown) {
-        _cheatingWarningShown = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _showCheatingWarning();
-        });
+    
+    // Deteksi ketika aplikasi masuk ke background (paused) atau inactive
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      // Mencegah double counting jika trigger inactive lalu paused dengan cepat
+      if (_lastState != AppLifecycleState.paused && _lastState != AppLifecycleState.inactive) {
+        _appSwitchCount++;
+        if (!_cheatingWarningShown) {
+          _cheatingWarningShown = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _showCheatingWarning();
+          });
+        }
       }
-    } else {
-      _lastState = state;
     }
+    _lastState = state;
   }
 
   void _showCheatingWarning() {
@@ -214,7 +217,7 @@ class _TakeExamScreenState extends State<TakeExamScreen>
     );
   }
 
-  void _submitExam({bool autoSubmit = false}) {
+  void _submitExam({bool autoSubmit = false}) async {
     if (_submitted) return;
     _submitted = true;
     _timer.cancel();
@@ -237,8 +240,15 @@ class _TakeExamScreenState extends State<TakeExamScreen>
       appSwitchCount: _appSwitchCount,
     );
 
-    ClassManager.saveExamResult(result);
+    // ✅ Simpan hasil ke Firestore
+    try {
+      await FirestoreService.saveExamResult(widget.exam.classCode, result);
+    } catch (e) {
+      // Tetap lanjut ke halaman hasil meski gagal simpan
+      debugPrint('[TakeExam] Gagal simpan hasil: $e');
+    }
 
+    if (!mounted) return;
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
@@ -383,6 +393,19 @@ class _TakeExamScreenState extends State<TakeExamScreen>
                             ),
                           ),
                           const SizedBox(height: 12),
+                          if (question.imageUrl != null)
+                            Container(
+                              width: double.infinity,
+                              height: 180,
+                              margin: const EdgeInsets.only(bottom: 12),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                image: DecorationImage(
+                                  image: NetworkImage(question.imageUrl!),
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
                           Text(
                             question.questionText,
                             style: const TextStyle(
